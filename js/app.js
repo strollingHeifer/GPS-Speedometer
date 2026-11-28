@@ -304,9 +304,8 @@ export class VelocityTelemetryApp {
   }
 
   startLiveTracking() {
-    // Unlock Web Audio API & Screen Wake Lock on user gesture
+    // Unlock Web Audio API on user gesture
     this.alerts.unlockHardwareOnUserGesture();
-    this.wakeLock.request();
 
     // If simulator is running, stop it when switching to live GNSS
     if (this.simulator.isRunning()) {
@@ -314,6 +313,7 @@ export class VelocityTelemetryApp {
     }
 
     if (!('geolocation' in navigator)) {
+      this.wakeLock.release();
       this._showPermissionBanner({
         title: 'Geolocation API Not Supported',
         message: 'This browser does not expose navigator.geolocation. Use Demo Mode to test telemetry.',
@@ -323,6 +323,8 @@ export class VelocityTelemetryApp {
       return;
     }
 
+    // Keep the screen awake only once live tracking is actually starting
+    this.wakeLock.request();
     this.isTrackingLive = true;
     this._syncStartStopButton();
     this._updateGpsStatusBadge('acquiring', 'Acquiring GNSS...');
@@ -815,6 +817,10 @@ export class VelocityTelemetryApp {
       if (this.watchId !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(this.watchId);
         this.watchId = null;
+      }
+      if (this.retryTimerId !== null) {
+        clearTimeout(this.retryTimerId);
+        this.retryTimerId = null;
       }
     }
 

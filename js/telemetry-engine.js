@@ -181,6 +181,7 @@ export class TelemetryEngine {
     this.activeDurationMs = 0;
     this.startTimeMs = null;
     this.lastFix = null;
+    this.lastFixSimulated = null;
     this.lastFixTimeMs = null;
     this.lastAcceptedFixTimeMs = null;
     this.lastWatchdogTickMs = null;
@@ -262,12 +263,18 @@ export class TelemetryEngine {
         ? Math.max(0, (fixTimeMs - this.lastAcceptedFixTimeMs) / 1000)
         : dtSeconds;
 
-    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window
-    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15;
+    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window.
+    // Switching between simulated and live fixes is treated the same way, since the two position
+    // streams are unrelated and differencing them would inject a huge distance/speed spike.
+    const isSourceSwitch =
+      this.lastFixSimulated !== null && this.lastFixSimulated !== this.isSimulated;
+    this.lastFixSimulated = this.isSimulated;
+    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15 || isSourceSwitch;
     if (isBackgroundGap) {
       this.recentPositions = [];
       this.fixIntervals = [];
       this.emaSpeedMps = 0;
+      this.lastRejectedCandidate = null;
     }
 
     // Update rolling fix frequency (Hz)
@@ -497,8 +504,11 @@ export class TelemetryEngine {
    */
   tickWatchdog(nowMs = Date.now()) {
     if (this.lastFixTimeMs !== null && nowMs - this.lastFixTimeMs > 4000) {
+      // Decay starts at the 4s staleness boundary, not at the last fix time. lastWatchdogTickMs is
+      // set on every fix, so on the first stale tick it must be advanced to the boundary.
+      const staleStartMs = this.lastFixTimeMs + 4000;
+      const prevTick = Math.max(staleStartMs, this.lastWatchdogTickMs ?? staleStartMs);
       this.isStale = true;
-      const prevTick = this.lastWatchdogTickMs ?? this.lastFixTimeMs + 4000;
       const decayDtSec = Math.max(0.2, (nowMs - prevTick) / 1000);
       this.currentSpeedMps = this.currentSpeedMps * Math.pow(0.55, decayDtSec);
       if (this.currentSpeedMps < 0.15) {

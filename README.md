@@ -31,5 +31,5 @@ The app is also hosted at `https://strollingheifer.github.io/GPS-Speedometer`
 ## Running Tests
 
 ```bash
-node --test tests/telemetry.test.js
+node --test tests/*.test.js
 ```

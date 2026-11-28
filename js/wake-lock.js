@@ -11,6 +11,7 @@ export class WakeLockManager {
   constructor({ onStatusChange } = {}) {
     this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : null;
     this.sentinel = null;
+    this._pendingRequest = null;
     this.shouldKeepAwake = false;
     this.state = this.isSupported() ? 'inactive' : 'unsupported';
     this._visibilityListenerAttached = false;
@@ -74,19 +75,39 @@ export class WakeLockManager {
       return true;
     }
 
-    try {
-      this.sentinel = await navigator.wakeLock.request('screen');
-      this.sentinel.addEventListener('release', () => {
-        if (this.sentinel?.released) {
-          this._updateState('inactive');
-        }
-      });
-      this._updateState('active');
-      return true;
-    } catch (_) {
-      this._updateState('error');
-      return false;
+    // Coalesce concurrent requests so only one sentinel is ever acquired.
+    if (this._pendingRequest) {
+      return this._pendingRequest;
     }
+
+    this._pendingRequest = (async () => {
+      try {
+        const sentinel = await navigator.wakeLock.request('screen');
+        // release() may have been called while the request was in flight; honor it.
+        if (!this.shouldKeepAwake) {
+          try {
+            await sentinel.release();
+          } catch (_) {
+            // Ignore release errors if already released by OS
+          }
+          return false;
+        }
+        this.sentinel = sentinel;
+        sentinel.addEventListener('release', () => {
+          if (this.sentinel === sentinel) {
+            this._updateState('inactive');
+          }
+        });
+        this._updateState('active');
+        return true;
+      } catch (_) {
+        this._updateState('error');
+        return false;
+      } finally {
+        this._pendingRequest = null;
+      }
+    })();
+    return this._pendingRequest;
   }
 
   /**
