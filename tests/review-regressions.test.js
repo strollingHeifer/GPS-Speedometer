@@ -9,7 +9,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TelemetryEngine } from '../js/telemetry-engine.js';
+import { TelemetryEngine, computeCompassHeading } from '../js/telemetry-engine.js';
 import { WakeLockManager } from '../js/wake-lock.js';
 
 describe('Review regressions: TelemetryEngine', () => {
@@ -153,6 +153,35 @@ describe('Review regressions: TelemetryEngine', () => {
     const next = fixAt(engine, t0 + 16000, 16 * 0.00009);
     assert.ok(next.totalDistanceMeters > resumed.totalDistanceMeters);
     assert.ok(Math.abs(next.avgSpeedMps - 10) < 0.2);
+  });
+});
+
+describe('Review regressions: compass heading', () => {
+  it('uses iOS webkitCompassHeading and ignores unavailable (-1) readings', () => {
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 42 }), 42);
+    assert.equal(computeCompassHeading({ webkitCompassHeading: -1 }), null);
+    // webkitCompassHeading takes priority over alpha
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 10, alpha: 200, absolute: true }), 10);
+  });
+
+  it('uses absolute alpha only and ignores relative orientation', () => {
+    assert.equal(computeCompassHeading({ alpha: 90, absolute: true }), 270);
+    assert.equal(computeCompassHeading({ alpha: 0, absolute: true }), 0);
+    assert.equal(computeCompassHeading({ alpha: 90, absolute: false }), null);
+    assert.equal(computeCompassHeading({ alpha: null, absolute: true }), null);
+    assert.equal(computeCompassHeading(null), null);
+  });
+
+  it('adds the screen rotation so the heading follows the top of the screen', () => {
+    // Device top points north; rotated to landscape (angle 90) the screen top points east.
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 0 }, 90), 90);
+    assert.equal(computeCompassHeading({ alpha: 0, absolute: true }, 270), 270);
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 300 }, 90), 30);
+    // Legacy iOS window.orientation reports -90 for landscape-right
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 45 }, -90), 315);
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 45 }, 180), 225);
+    // Non-finite angles are treated as portrait
+    assert.equal(computeCompassHeading({ webkitCompassHeading: 45 }, NaN), 45);
   });
 });
 

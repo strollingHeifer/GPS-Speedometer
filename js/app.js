@@ -10,6 +10,7 @@ import {
   mpsToUnit,
   unitToMps,
   metersToUnit,
+  computeCompassHeading,
   TelemetryEngine,
 } from './telemetry-engine.js';
 import { ThresholdAlertController } from './alerts.js';
@@ -52,6 +53,18 @@ function safeSetStorage(key, value) {
   } catch (_) {
     // Ignore storage quota or private mode errors
   }
+}
+
+/**
+ * Returns the current screen rotation in degrees (0, 90, 180, 270), falling back to the legacy
+ * iOS window.orientation (-90, 0, 90, 180) where the Screen Orientation API is unavailable.
+ * @returns {number}
+ */
+function getScreenOrientationAngle() {
+  const angle = window.screen?.orientation?.angle;
+  if (Number.isFinite(angle)) return angle;
+  const legacy = Number(window.orientation);
+  return Number.isFinite(legacy) ? legacy : 0;
 }
 
 /**
@@ -1094,13 +1107,8 @@ export class VelocityTelemetryApp {
     this._compassListening = false;
     this._compassPermissionRequested = false;
     this._handleOrientation = (event) => {
-      let heading = null;
-      if (typeof event.webkitCompassHeading === 'number') {
-        heading = event.webkitCompassHeading;
-      } else if (event.absolute === true && typeof event.alpha === 'number') {
-        heading = (360 - event.alpha) % 360;
-      }
-      if (heading !== null && Number.isFinite(heading)) {
+      const heading = computeCompassHeading(event, getScreenOrientationAngle());
+      if (heading !== null) {
         this.engine.updateCompassHeading(heading);
       }
     };

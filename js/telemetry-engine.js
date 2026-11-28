@@ -78,6 +78,35 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
 }
 
 /**
+ * Derives a screen-relative compass heading (0-360°, clockwise from north) from a
+ * DeviceOrientationEvent-like object.
+ *
+ * Both iOS `webkitCompassHeading` and the absolute `alpha` angle describe where the device's
+ * natural top edge points. When the screen is rotated (e.g. landscape), the top of the displayed
+ * UI is a different device edge, so the screen orientation angle (`screen.orientation.angle`,
+ * counter-clockwise device rotation in degrees) is added to keep the dial aligned with the UI.
+ *
+ * @param {{ webkitCompassHeading?: number, alpha?: number|null, absolute?: boolean }} event
+ * @param {number} [screenAngleDeg=0]
+ * @returns {number|null} Heading in degrees, or null when no reliable absolute heading is available
+ */
+export function computeCompassHeading(event, screenAngleDeg = 0) {
+  if (!event) return null;
+  let deviceHeading = null;
+  if (typeof event.webkitCompassHeading === 'number') {
+    // iOS reports -1 (or NaN) when the compass is not calibrated / unavailable
+    if (Number.isFinite(event.webkitCompassHeading) && event.webkitCompassHeading >= 0) {
+      deviceHeading = event.webkitCompassHeading;
+    }
+  } else if (event.absolute === true && typeof event.alpha === 'number' && Number.isFinite(event.alpha)) {
+    deviceHeading = 360 - event.alpha;
+  }
+  if (deviceHeading === null) return null;
+  const angle = Number.isFinite(screenAngleDeg) ? screenAngleDeg : 0;
+  return (((deviceHeading + angle) % 360) + 360) % 360;
+}
+
+/**
  * Evaluates multi-factor GNSS measurement confidence (0-100%) and semantic tier.
  * @param {Object} params
  * @param {number} params.accuracyMeters
