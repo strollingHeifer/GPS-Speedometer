@@ -97,6 +97,63 @@ describe('Review regressions: TelemetryEngine', () => {
     assert.equal(backToSim.totalDistanceMeters, 0);
     assert.equal(backToSim.maxSpeedMps, 10);
   });
+
+  // ~10 m/s due north at the equator: 1 s step ≈ 0.00009° latitude
+  const fixAt = (engine, t, lat) =>
+    engine.processPosition(
+      { coords: { latitude: lat, longitude: 0, accuracy: 4, speed: 10 }, timestamp: t },
+      t
+    );
+
+  it('excludes paused time from elapsed time', () => {
+    const engine = new TelemetryEngine();
+    const t0 = 1000000;
+
+    fixAt(engine, t0, 0);
+    fixAt(engine, t0 + 5000, 0.00045);
+    assert.equal(engine.getSnapshot(t0 + 5000).elapsedMs, 5000);
+
+    // Pause at 6s: the clock freezes while paused.
+    engine.pause(t0 + 6000);
+    assert.equal(engine.getSnapshot(t0 + 6000).elapsedMs, 6000);
+    assert.equal(engine.getSnapshot(t0 + 66000).elapsedMs, 6000);
+
+    // Resume 60s later: counting continues from 6s, not from the first fix.
+    fixAt(engine, t0 + 66000, 0.0009);
+    assert.equal(engine.getSnapshot(t0 + 66000).elapsedMs, 6000);
+    assert.equal(engine.getSnapshot(t0 + 70000).elapsedMs, 10000);
+
+    // Multiple pauses accumulate correctly.
+    engine.pause(t0 + 71000);
+    fixAt(engine, t0 + 81000, 0.00099);
+    assert.equal(engine.getSnapshot(t0 + 83000).elapsedMs, 13000);
+
+    // Reset clears the accumulated time.
+    engine.reset(t0 + 90000);
+    assert.equal(engine.getSnapshot(t0 + 95000).elapsedMs, 0);
+  });
+
+  it('excludes a short pause from average speed and distance', () => {
+    const engine = new TelemetryEngine();
+    const t0 = 1000000;
+
+    for (let i = 0; i <= 5; i++) {
+      fixAt(engine, t0 + i * 1000, i * 0.00009);
+    }
+    const beforePause = engine.getSnapshot(t0 + 5000);
+    assert.ok(Math.abs(beforePause.avgSpeedMps - 10) < 0.2);
+
+    // 10s pause (below the 15s background-gap threshold) while the device moves ~100 m.
+    engine.pause(t0 + 5000);
+    const resumed = fixAt(engine, t0 + 15000, 15 * 0.00009);
+    assert.equal(resumed.totalDistanceMeters, beforePause.totalDistanceMeters);
+    assert.ok(Math.abs(resumed.avgSpeedMps - beforePause.avgSpeedMps) < 1e-9);
+
+    // Tracking continues normally after the resume fix.
+    const next = fixAt(engine, t0 + 16000, 16 * 0.00009);
+    assert.ok(next.totalDistanceMeters > resumed.totalDistanceMeters);
+    assert.ok(Math.abs(next.avgSpeedMps - 10) < 0.2);
+  });
 });
 
 describe('Review regressions: WakeLockManager', () => {

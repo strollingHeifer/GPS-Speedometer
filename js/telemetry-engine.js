@@ -179,7 +179,12 @@ export class TelemetryEngine {
     this.maxSpeedMps = 0;
     this.totalDistanceMeters = 0;
     this.activeDurationMs = 0;
+    // Elapsed time excludes paused periods: completed running segments are accumulated in
+    // elapsedBeforePauseMs, and startTimeMs marks the start of the current running segment
+    // (null while paused or before the first fix).
     this.startTimeMs = null;
+    this.elapsedBeforePauseMs = 0;
+    this.isPaused = false;
     this.lastFix = null;
     this.lastFixSimulated = null;
     this.sessionResetBySourceSwitch = false;
@@ -206,9 +211,16 @@ export class TelemetryEngine {
 
   /**
    * Zeroes live instantaneous speed when pausing or stopping simulation while preserving session statistics.
+   * Freezes the elapsed-time clock; it resumes on the next processed fix, and the paused interval is
+   * excluded from elapsed time, average speed, and trip distance.
    * @param {number} [nowMs=Date.now()]
    */
   pause(nowMs = Date.now()) {
+    if (this.startTimeMs !== null) {
+      this.elapsedBeforePauseMs += Math.max(0, nowMs - this.startTimeMs);
+      this.startTimeMs = null;
+    }
+    this.isPaused = true;
     this.currentSpeedMps = 0;
     this.emaSpeedMps = 0;
     this.speedSource = 'none';
@@ -278,8 +290,12 @@ export class TelemetryEngine {
         ? Math.max(0, (fixTimeMs - this.lastAcceptedFixTimeMs) / 1000)
         : dtSeconds;
 
-    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window
-    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15;
+    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window.
+    // The first fix after a pause is handled the same way, so the paused interval (and any movement
+    // during it) is not counted towards active duration, average speed, or distance.
+    const resumedFromPause = this.isPaused;
+    this.isPaused = false;
+    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15 || resumedFromPause;
     if (isBackgroundGap) {
       this.recentPositions = [];
       this.fixIntervals = [];
@@ -570,7 +586,8 @@ export class TelemetryEngine {
     });
 
     const elapsedMs =
-      this.startTimeMs !== null ? Math.max(0, nowMs - this.startTimeMs) : 0;
+      this.elapsedBeforePauseMs +
+      (this.startTimeMs !== null ? Math.max(0, nowMs - this.startTimeMs) : 0);
 
     const avgSpeedMps =
       this.activeDurationMs > 1000
