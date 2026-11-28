@@ -8,6 +8,9 @@
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { TelemetryEngine, computeCompassHeading } from '../js/telemetry-engine.js';
 import { WakeLockManager } from '../js/wake-lock.js';
@@ -262,5 +265,37 @@ describe('Review regressions: WakeLockManager', () => {
     await wl.release();
     assert.equal(fake.sentinels[0].released, true);
     assert.equal(wl.getStatus().active, false);
+  });
+});
+
+describe('Review regressions: iOS home-screen icon & offline cache', () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+
+  it('links an opaque 180x180 PNG as apple-touch-icon (iOS ignores SVG)', () => {
+    const match = html.match(/<link[^>]*rel="apple-touch-icon"[^>]*href="([^"]+)"/);
+    assert.ok(match, 'apple-touch-icon link missing');
+    const href = match[1];
+    assert.match(href, /\.png$/);
+
+    const png = fs.readFileSync(path.join(rootDir, href));
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(png.toString('ascii', 12, 16), 'IHDR');
+    assert.equal(png.readUInt32BE(16), 180, 'width');
+    assert.equal(png.readUInt32BE(20), 180, 'height');
+    // Colour type 2 = truecolour without alpha; iOS renders transparent pixels as black
+    assert.equal(png[25], 2, 'PNG must not have an alpha channel');
+  });
+
+  it('only lists existing files in the service worker app shell', () => {
+    // cache.addAll() is atomic: a single missing file makes the whole install fail
+    const sw = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+    const list = sw.match(/APP_SHELL_ASSETS = \[([\s\S]*?)\]/)[1];
+    const assets = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(assets.includes('./assets/apple-touch-icon.png'));
+    for (const asset of assets) {
+      if (asset === './') continue;
+      assert.ok(fs.existsSync(path.join(rootDir, asset)), `Missing app shell asset: ${asset}`);
+    }
   });
 });

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad512" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#006874" />
+      <stop offset="100%" stop-color="#00363d" />
+    </linearGradient>
+    <linearGradient id="arcGrad512" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#8cf7c6" />
+      <stop offset="55%" stop-color="#4fd8eb" />
+      <stop offset="100%" stop-color="#ffffff" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed square background: iOS applies its own rounded mask and renders transparency as black -->
+  <rect width="512" height="512" fill="url(#bgGrad512)" />
+
+  <!-- Subtle Inner Dial Ring (Concentric at 256, 266) -->
+  <circle
+    cx="256"
+    cy="266"
+    r="122"
+    fill="none"
+    stroke="rgba(151, 240, 255, 0.14)"
+    stroke-width="4"
+    stroke-dasharray="10 10"
+  />
+
+  <!-- 240° Background Track Arc (Concentric at 256, 266, r=164, circumference=1030.44, 240°=686.96) -->
+  <circle
+    cx="256"
+    cy="266"
+    r="164"
+    fill="none"
+    stroke="rgba(255, 255, 255, 0.22)"
+    stroke-width="36"
+    stroke-linecap="round"
+    stroke-dasharray="686.96 1100"
+    transform="rotate(150 256 266)"
+  />
+
+  <!-- Active Velocity Arc (Identical center 256, 266 and r=164 — 156° sweep = 446.52) -->
+  <circle
+    cx="256"
+    cy="266"
+    r="164"
+    fill="none"
+    stroke="url(#arcGrad512)"
+    stroke-width="36"
+    stroke-linecap="round"
+    stroke-dasharray="446.52 1100"
+    transform="rotate(150 256 266)"
+  />
+
+  <!-- Needle / Vector Pointer (Concentric pivot at 256, 266 pointing to +36°) -->
+  <g transform="translate(256, 266) rotate(36)">
+    <polygon points="-12,26 0,-128 12,26" fill="#ffffff" />
+    <circle cx="0" cy="0" r="25" fill="#97f0ff" />
+    <circle cx="0" cy="0" r="10.5" fill="#00363d" />
+  </g>
+
+  <!-- Active Arc Tip Cap at +36° on r=164 (x = 256 + 164*sin(36°) = 352.40, y = 266 - 164*cos(36°) = 133.32) -->
+  <circle cx="352.40" cy="133.32" r="13" fill="#ffffff" stroke="#006874" stroke-width="6.5" />
+
+  <!-- Bottom Label Pill -->
+  <rect x="138" y="356" width="236" height="90" rx="45" fill="rgba(0, 31, 36, 0.58)" stroke="rgba(151, 240, 255, 0.32)" stroke-width="4" />
+  <text x="256" y="421" text-anchor="middle" fill="#97f0ff" font-family="sans-serif" font-weight="800" font-size="56" letter-spacing="5">GPS</text>
+</svg>
