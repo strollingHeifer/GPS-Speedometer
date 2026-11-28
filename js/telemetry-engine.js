@@ -182,6 +182,7 @@ export class TelemetryEngine {
     this.startTimeMs = null;
     this.lastFix = null;
     this.lastFixSimulated = null;
+    this.sessionResetBySourceSwitch = false;
     this.lastFixTimeMs = null;
     this.lastAcceptedFixTimeMs = null;
     this.lastWatchdogTickMs = null;
@@ -248,7 +249,21 @@ export class TelemetryEngine {
         ? position.timestamp
         : Date.now();
 
-    this.isSimulated = Boolean(position?.isSimulated);
+    // Simulated and live fixes belong to separate sessions: when the source switches, start a
+    // fresh session so demo stats (e.g. a 1,100 km/h airplane max speed) and the unrelated
+    // simulator coordinates never leak into a real trip. The device compass heading is kept.
+    const isSimulated = Boolean(position?.isSimulated);
+    this.sessionResetBySourceSwitch =
+      this.lastFixSimulated !== null && this.lastFixSimulated !== isSimulated;
+    if (this.sessionResetBySourceSwitch) {
+      const compassHeadingDeg = this.compassHeadingDeg;
+      this.reset(fixTimeMs);
+      this.compassHeadingDeg = compassHeadingDeg;
+      this.sessionResetBySourceSwitch = true;
+    }
+    this.lastFixSimulated = isSimulated;
+
+    this.isSimulated = isSimulated;
     this.isStale = false;
     this.spikeRejected = false;
 
@@ -263,13 +278,8 @@ export class TelemetryEngine {
         ? Math.max(0, (fixTimeMs - this.lastAcceptedFixTimeMs) / 1000)
         : dtSeconds;
 
-    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window.
-    // Switching between simulated and live fixes is treated the same way, since the two position
-    // streams are unrelated and differencing them would inject a huge distance/speed spike.
-    const isSourceSwitch =
-      this.lastFixSimulated !== null && this.lastFixSimulated !== this.isSimulated;
-    this.lastFixSimulated = this.isSimulated;
-    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15 || isSourceSwitch;
+    // Background Gap Guard: if > 15s elapsed (e.g., tab backgrounded), reset derivative window
+    const isBackgroundGap = dtSeconds > 15 || acceptedDtSeconds > 15;
     if (isBackgroundGap) {
       this.recentPositions = [];
       this.fixIntervals = [];
@@ -587,6 +597,7 @@ export class TelemetryEngine {
       avgSpeedMps,
       totalDistanceMeters: this.totalDistanceMeters,
       elapsedMs,
+      sessionResetBySourceSwitch: this.sessionResetBySourceSwitch,
       history: this.history.slice(),
     };
   }

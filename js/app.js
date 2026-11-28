@@ -436,6 +436,15 @@ export class VelocityTelemetryApp {
     const nowMs = Date.now();
     const snapshot = this.engine.processPosition(position, nowMs);
 
+    if (snapshot.sessionResetBySourceSwitch) {
+      this.alerts.reset();
+      this.showSnackbar(
+        snapshot.isSimulated
+          ? 'New session started for simulation'
+          : 'New session started for live tracking'
+      );
+    }
+
     if (snapshot.isSimulated) {
       this._updateGpsStatusBadge('sim', `SIM: ${this.simulator.scenario.toUpperCase()}`);
     } else {

@@ -32,29 +32,26 @@ describe('Review regressions: TelemetryEngine', () => {
     assert.ok(later.speedMps < snap.speedMps);
   });
 
-  it('does not add distance or speed spikes when switching between simulated and live fixes', () => {
+  it('starts a fresh session when switching between simulated and live fixes', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
+    engine.updateCompassHeading(123);
 
-    // Simulator fixes near San Francisco
-    engine.processPosition(
-      {
-        coords: { latitude: 37.7955, longitude: -122.3937, accuracy: 4, speed: 20 },
-        timestamp: t0,
-        isSimulated: true,
-      },
-      t0
-    );
-    engine.processPosition(
-      {
-        coords: { latitude: 37.7957, longitude: -122.3935, accuracy: 4, speed: 20 },
-        timestamp: t0 + 1000,
-        isSimulated: true,
-      },
-      t0 + 1000
-    );
-    const distBefore = engine.getSnapshot(t0 + 1000).totalDistanceMeters;
-    engine.pause(t0 + 2000);
+    // Airplane-speed simulator fixes near San Francisco
+    for (let i = 0; i < 3; i++) {
+      engine.processPosition(
+        {
+          coords: { latitude: 37.7955 + i * 0.0025, longitude: -122.3937, accuracy: 4, speed: 280 },
+          timestamp: t0 + i * 1000,
+          isSimulated: true,
+        },
+        t0 + i * 1000
+      );
+    }
+    const simSnap = engine.getSnapshot(t0 + 2000);
+    assert.ok(simSnap.maxSpeedMps >= 280);
+    assert.ok(simSnap.totalDistanceMeters > 0);
+    engine.pause(t0 + 2500);
 
     // Live fix from a different city a few seconds later (within the 15s gap window)
     const live = engine.processPosition(
@@ -64,10 +61,17 @@ describe('Review regressions: TelemetryEngine', () => {
       },
       t0 + 5000
     );
-    assert.equal(live.totalDistanceMeters, distBefore);
+    assert.equal(live.sessionResetBySourceSwitch, true);
+    assert.equal(live.isSimulated, false);
     assert.equal(live.speedMps, 0);
+    assert.equal(live.maxSpeedMps, 0);
+    assert.equal(live.avgSpeedMps, 0);
+    assert.equal(live.totalDistanceMeters, 0);
+    assert.equal(live.elapsedMs, 0);
+    assert.equal(live.history.length, 1);
+    assert.equal(engine.compassHeadingDeg, 123);
 
-    // Subsequent live fixes are measured normally.
+    // Subsequent live fixes are measured normally and no longer flagged as a reset.
     const next = engine.processPosition(
       {
         coords: { latitude: 51.5074, longitude: -0.1278, accuracy: 5, speed: 1.5 },
@@ -75,8 +79,23 @@ describe('Review regressions: TelemetryEngine', () => {
       },
       t0 + 6000
     );
+    assert.equal(next.sessionResetBySourceSwitch, false);
     assert.equal(next.speedSource, 'doppler');
-    assert.ok(next.totalDistanceMeters - distBefore < 10);
+    assert.ok(Math.abs(next.maxSpeedMps - 1.5) < 1e-9);
+    assert.ok(next.totalDistanceMeters < 10);
+
+    // Switching back to the simulator also starts a fresh session.
+    const backToSim = engine.processPosition(
+      {
+        coords: { latitude: 37.7955, longitude: -122.3937, accuracy: 4, speed: 10 },
+        timestamp: t0 + 7000,
+        isSimulated: true,
+      },
+      t0 + 7000
+    );
+    assert.equal(backToSim.sessionResetBySourceSwitch, true);
+    assert.equal(backToSim.totalDistanceMeters, 0);
+    assert.equal(backToSim.maxSpeedMps, 10);
   });
 });
 
