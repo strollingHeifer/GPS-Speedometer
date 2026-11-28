@@ -54,6 +54,18 @@ function safeSetStorage(key, value) {
   }
 }
 
+/**
+ * True on browsers (iOS Safari 13+) that only deliver orientation events after an explicit,
+ * user-gesture-initiated permission request.
+ * @returns {boolean}
+ */
+function compassNeedsPermission() {
+  return (
+    typeof DeviceOrientationEvent !== 'undefined' &&
+    typeof DeviceOrientationEvent.requestPermission === 'function'
+  );
+}
+
 function formatDurationMmSs(ms) {
   const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
   const mins = Math.floor(totalSec / 60);
@@ -304,8 +316,9 @@ export class VelocityTelemetryApp {
   }
 
   startLiveTracking() {
-    // Unlock Web Audio API on user gesture
+    // Unlock Web Audio API & iOS compass permission on user gesture
     this.alerts.unlockHardwareOnUserGesture();
+    this._requestCompassPermissionOnUserGesture();
 
     // If simulator is running, stop it when switching to live GNSS
     if (this.simulator.isRunning()) {
@@ -819,6 +832,7 @@ export class VelocityTelemetryApp {
 
   startSimulationScenario(scenario) {
     this.alerts.unlockHardwareOnUserGesture();
+    this._requestCompassPermissionOnUserGesture();
     this.wakeLock.request();
 
     if (this.isTrackingLive) {
@@ -1077,7 +1091,9 @@ export class VelocityTelemetryApp {
 
   _initCompassListener() {
     if (typeof window === 'undefined') return;
-    const handleOrientation = (event) => {
+    this._compassListening = false;
+    this._compassPermissionRequested = false;
+    this._handleOrientation = (event) => {
       let heading = null;
       if (typeof event.webkitCompassHeading === 'number') {
         heading = event.webkitCompassHeading;
@@ -1088,11 +1104,45 @@ export class VelocityTelemetryApp {
         this.engine.updateCompassHeading(heading);
       }
     };
+    // iOS 13+ requires a permission prompt triggered by a tap; defer until Start / a demo button.
+    if (!compassNeedsPermission()) {
+      this._attachCompassListener();
+    }
+  }
 
+  _attachCompassListener() {
+    if (this._compassListening || !this._handleOrientation) return;
     if ('ondeviceorientationabsolute' in window) {
-      window.addEventListener('deviceorientationabsolute', handleOrientation, { passive: true });
+      window.addEventListener('deviceorientationabsolute', this._handleOrientation, { passive: true });
+      this._compassListening = true;
     } else if ('ondeviceorientation' in window) {
-      window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+      window.addEventListener('deviceorientation', this._handleOrientation, { passive: true });
+      this._compassListening = true;
+    }
+  }
+
+  /**
+   * Requests iOS motion & orientation permission. Must be called synchronously from a user
+   * gesture handler (before any await), otherwise Safari rejects the request.
+   */
+  _requestCompassPermissionOnUserGesture() {
+    if (this._compassListening || this._compassPermissionRequested || !compassNeedsPermission()) {
+      return;
+    }
+    this._compassPermissionRequested = true;
+    try {
+      DeviceOrientationEvent.requestPermission()
+        .then((state) => {
+          if (state === 'granted') {
+            this._attachCompassListener();
+          }
+        })
+        .catch(() => {
+          // Allow another attempt on the next tap if the request itself failed
+          this._compassPermissionRequested = false;
+        });
+    } catch (_) {
+      this._compassPermissionRequested = false;
     }
   }
 
