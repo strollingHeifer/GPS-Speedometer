@@ -287,6 +287,22 @@ describe('Review regressions: iOS home-screen icon & offline cache', () => {
     assert.equal(png[25], 2, 'PNG must not have an alpha channel');
   });
 
+  it('uses separate manifest icons for "any" and "maskable" purposes', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest.webmanifest'), 'utf8'));
+    const purposes = manifest.icons.map((icon) => icon.purpose ?? 'any');
+    // A single image cannot be designed for both: "any" is drawn as-is, "maskable" gets cropped
+    assert.ok(purposes.every((p) => p === 'any' || p === 'maskable'), `combined purpose: ${purposes}`);
+    assert.ok(purposes.includes('any'));
+    const maskable = manifest.icons.filter((icon) => icon.purpose === 'maskable');
+    assert.equal(maskable.length, 1);
+
+    // Maskable icon must be full-bleed: an unrounded background rect covering the whole canvas
+    const svg = fs.readFileSync(path.join(rootDir, maskable[0].src), 'utf8');
+    const bg = svg.match(/<rect width="512" height="512"[^>]*\/>/);
+    assert.ok(bg, 'maskable icon needs a full-canvas background');
+    assert.doesNotMatch(bg[0], /rx=/);
+  });
+
   it('only lists existing files in the service worker app shell', () => {
     // cache.addAll() is atomic: a single missing file makes the whole install fail
     const sw = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');

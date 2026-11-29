@@ -1,7 +1,7 @@
 // sw.js — Offline-First Service Worker for GPS Speedometer PWA
 
 // Bump this version whenever APP_SHELL_ASSETS changes to force a clean re-install.
-const CACHE_NAME = 'gps-speedometer-m3-v3';
+const CACHE_NAME = 'gps-speedometer-m3-v4';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
@@ -16,6 +16,7 @@ const APP_SHELL_ASSETS = [
   './js/simulator.js',
   './assets/icon-192.svg',
   './assets/icon-512.svg',
+  './assets/icon-maskable-512.svg',
   './assets/apple-touch-icon.png'
 ];
 
