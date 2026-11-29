@@ -12,7 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TelemetryEngine, computeCompassHeading } from '../js/telemetry-engine.js';
+import {
+  TelemetryEngine,
+  computeCompassHeading,
+  computeShortestRotationAngle,
+} from '../js/telemetry-engine.js';
 import { WakeLockManager } from '../js/wake-lock.js';
 
 describe('Review regressions: TelemetryEngine', () => {
@@ -185,6 +189,22 @@ describe('Review regressions: compass heading', () => {
     assert.equal(computeCompassHeading({ webkitCompassHeading: 45 }, 180), 225);
     // Non-finite angles are treated as portrait
     assert.equal(computeCompassHeading({ webkitCompassHeading: 45 }, NaN), 45);
+  });
+
+  it('unwraps dial rotation across the 0°/360° boundary along the shortest path', () => {
+    // Initial angle starts in [0, 360)
+    assert.equal(computeShortestRotationAngle(null, 359), 359);
+    // 359° -> 1° turns +2° clockwise (to 361°), not -358° counter-clockwise
+    assert.equal(computeShortestRotationAngle(359, 1), 361);
+    // 1° -> 359° (from 361°) turns -2° counter-clockwise (back to 359°)
+    assert.equal(computeShortestRotationAngle(361, 359), 359);
+    // 0° -> 359° turns -1° counter-clockwise
+    assert.equal(computeShortestRotationAngle(0, 359), -1);
+    // -1° -> 0° turns +1° clockwise
+    assert.equal(computeShortestRotationAngle(-1, 0), 0);
+    // Multiple full turns remain unwrapped and reset to nearest 360° multiple on No Heading (0°)
+    assert.equal(computeShortestRotationAngle(719, 1), 721);
+    assert.equal(computeShortestRotationAngle(721, 0), 720);
   });
 });
 

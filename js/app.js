@@ -11,6 +11,7 @@ import {
   unitToMps,
   metersToUnit,
   computeCompassHeading,
+  computeShortestRotationAngle,
   TelemetryEngine,
 } from './telemetry-engine.js';
 import { ThresholdAlertController } from './alerts.js';
@@ -144,6 +145,7 @@ export class VelocityTelemetryApp {
     this.uiTickTimerId = null;
     this.snackbarTimerId = null;
     this.demoUnlocked = false;
+    this._compassDialAngleDeg = null;
 
     this._cacheDom();
     this.gaugeView = new RadialGaugeView(this.dom.radialGaugeSvg);
@@ -722,12 +724,16 @@ export class VelocityTelemetryApp {
 
     // Compass Rose & Heading
     if (snapshot.headingDeg !== null && Number.isFinite(snapshot.headingDeg)) {
-      const deg = Math.round(snapshot.headingDeg);
+      const displayDeg = Math.round(snapshot.headingDeg) % 360;
+      this._compassDialAngleDeg = computeShortestRotationAngle(
+        this._compassDialAngleDeg,
+        snapshot.headingDeg
+      );
       if (this.dom.compassDial) {
-        this.dom.compassDial.style.transform = `rotate(${deg}deg)`;
+        this.dom.compassDial.style.transform = `rotate(${this._compassDialAngleDeg.toFixed(1)}deg)`;
       }
       if (this.dom.compassDegVal) {
-        this.dom.compassDegVal.textContent = `${String(deg).padStart(3, '0')}\u00B0`;
+        this.dom.compassDegVal.textContent = `${String(displayDeg).padStart(3, '0')}\u00B0`;
       }
       if (this.dom.compassCardinalVal) {
         this.dom.compassCardinalVal.textContent = snapshot.headingCardinal;
@@ -736,8 +742,9 @@ export class VelocityTelemetryApp {
         this.dom.compassSourceBadge.textContent = snapshot.headingSource;
       }
     } else {
+      this._compassDialAngleDeg = computeShortestRotationAngle(this._compassDialAngleDeg, 0);
       if (this.dom.compassDial) {
-        this.dom.compassDial.style.transform = 'rotate(0deg)';
+        this.dom.compassDial.style.transform = `rotate(${this._compassDialAngleDeg.toFixed(1)}deg)`;
       }
       if (this.dom.compassDegVal) {
         this.dom.compassDegVal.textContent = '---\u00B0';

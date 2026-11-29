@@ -107,6 +107,28 @@ export function computeCompassHeading(event, screenAngleDeg = 0) {
 }
 
 /**
+ * Computes the next cumulative rotation angle (in degrees) from `currentAngleDeg`
+ * to `targetHeadingDeg` along the shortest angular path (-180°, 180°].
+ * Prevents CSS transform transitions from spinning ~360° when crossing 0°/360°.
+ *
+ * @param {number|null} currentAngleDeg - Previous unwrapped dial angle, or null if uninitialized
+ * @param {number} targetHeadingDeg - Target compass bearing in degrees
+ * @returns {number} Next cumulative angle in degrees
+ */
+export function computeShortestRotationAngle(currentAngleDeg, targetHeadingDeg) {
+  const safeTarget = Number.isFinite(targetHeadingDeg) ? targetHeadingDeg : 0;
+  const targetMod = ((safeTarget % 360) + 360) % 360;
+  if (currentAngleDeg === null || !Number.isFinite(currentAngleDeg)) {
+    return targetMod;
+  }
+  const currentMod = ((currentAngleDeg % 360) + 360) % 360;
+  let delta = targetMod - currentMod;
+  if (delta > 180) delta -= 360;
+  if (delta <= -180) delta += 360;
+  return currentAngleDeg + delta;
+}
+
+/**
  * Evaluates multi-factor GNSS measurement confidence (0-100%) and semantic tier.
  * @param {Object} params
  * @param {number} params.accuracyMeters
