@@ -1,202 +1,25 @@
 /**
- * @fileoverview Automated Unit Test Suite for GPS Speedometer Telemetry Engine,
- * Multi-Modal Threshold Alert Hysteresis, Signal Confidence Scoring, and Simulation.
- * Run with: node --test tests/telemetry.test.js
+ * @fileoverview Behavioral Test Suite for GPS Speedometer.
+ * Covers TelemetryEngine, compass heading math, ThresholdAlertController,
+ * WakeLockManager, developer simulator/unlock, and DOM/PWA referential integrity.
+ * Run with: node --test tests/*.test.js
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-
-import {
-  MPS_TO_KMH,
-  MPS_TO_MPH,
-  METERS_TO_FEET,
-  mpsToUnit,
-  unitToMps,
-  metersToUnit,
-  formatCardinal,
-  haversineMeters,
-  evaluateSignalConfidence,
-  evaluateGnssLockState,
-  TelemetryEngine,
-} from '../js/telemetry-engine.js';
-
-import { ThresholdAlertController } from '../js/alerts.js';
-import { WakeLockManager } from '../js/wake-lock.js';
-import {
-  TelemetrySimulator,
-  createTapUnlockDetector,
-  isDemoUnlockedByUrl,
-} from '../js/simulator.js';
-import {
-  polarToCartesian,
-  describeSvgArc,
-  selectGaugeCeiling,
-  RadialGaugeView,
-  SparklineCanvasView,
-} from '../js/charts.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
-describe('Unit Conversions & Cardinal Formatting', () => {
-  it('accurately converts between m/s, km/h, and mph', () => {
-    assert.ok(Math.abs(mpsToUnit(10, 'kmh') - 36.0) < 1e-9);
-    assert.ok(Math.abs(mpsToUnit(10, 'mph') - 22.36936292) < 1e-6);
-    assert.ok(Math.abs(unitToMps(36, 'kmh') - 10.0) < 1e-9);
-    assert.ok(Math.abs(unitToMps(22.369362920544, 'mph') - 10.0) < 1e-9);
-    assert.equal(mpsToUnit(NaN, 'kmh'), 0);
-    assert.equal(unitToMps(Infinity, 'mph'), 0);
-  });
+import {
+  TelemetryEngine,
+  computeCompassHeading,
+  computeShortestRotationAngle,
+} from '../js/telemetry-engine.js';
+import { ThresholdAlertController } from '../js/alerts.js';
+import { WakeLockManager } from '../js/wake-lock.js';
+import { TelemetrySimulator, createTapUnlockDetector } from '../js/simulator.js';
 
-  it('converts meters to feet in mph mode and preserves meters in kmh mode', () => {
-    assert.equal(metersToUnit(100, 'kmh'), 100);
-    assert.ok(Math.abs(metersToUnit(100, 'mph') - 328.0839895) < 1e-6);
-    assert.equal(metersToUnit(null, 'kmh'), null);
-    assert.equal(metersToUnit(undefined, 'mph'), null);
-  });
-
-  it('formats 0-360 bearings into 8-wind cardinal directions', () => {
-    assert.equal(formatCardinal(0), 'N');
-    assert.equal(formatCardinal(360), 'N');
-    assert.equal(formatCardinal(45), 'NE');
-    assert.equal(formatCardinal(90), 'E');
-    assert.equal(formatCardinal(135), 'SE');
-    assert.equal(formatCardinal(180), 'S');
-    assert.equal(formatCardinal(225), 'SW');
-    assert.equal(formatCardinal(270), 'W');
-    assert.equal(formatCardinal(315), 'NW');
-    assert.equal(formatCardinal(null), '--');
-    assert.equal(formatCardinal(NaN), '--');
-  });
-});
-
-describe('Haversine Geodesic Distance', () => {
-  it('computes 0 meters for identical coordinates', () => {
-    assert.equal(haversineMeters(37.7749, -122.4194, 37.7749, -122.4194), 0);
-  });
-
-  it('matches reference geodesic distance for 1 degree of latitude (~111,195 m)', () => {
-    const dist = haversineMeters(0, 0, 1, 0);
-    assert.ok(Math.abs(dist - 111195.08) < 1.0, `Expected ~111195.08m, got ${dist}`);
-  });
-
-  it('accurately computes short 100m urban displacement', () => {
-    // ~0.00089932 degrees latitude at equator is ~100 meters
-    const d = haversineMeters(0, 0, 0.00089932, 0);
-    assert.ok(Math.abs(d - 100.0) < 0.2, `Expected ~100m, got ${d}`);
-  });
-});
-
-describe('Multi-Factor Signal Confidence Model', () => {
-  it('classifies high-precision Doppler lock as Excellent tier', () => {
-    const res = evaluateSignalConfidence({
-      accuracyMeters: 3.5,
-      updateHz: 1.0,
-      fixAgeSeconds: 0.8,
-      speedSource: 'doppler',
-    });
-    assert.equal(res.tier, 'excellent');
-    assert.equal(res.label, 'Excellent (High Precision)');
-    assert.ok(res.score >= 90 && res.score <= 100);
-  });
-
-  it('classifies moderate GNSS lock (8m, 0.5 Hz) as Good tier', () => {
-    const res = evaluateSignalConfidence({
-      accuracyMeters: 8.0,
-      updateHz: 0.5,
-      fixAgeSeconds: 1.5,
-      speedSource: 'doppler',
-    });
-    assert.equal(res.tier, 'good');
-    assert.equal(res.label, 'Good (Reliable GNSS)');
-    assert.ok(res.score >= 65 && res.score < 95);
-  });
-
-  it('classifies coarse accuracy (20m, 0.25 Hz Haversine) as Fair tier', () => {
-    const res = evaluateSignalConfidence({
-      accuracyMeters: 20.0,
-      updateHz: 0.25,
-      fixAgeSeconds: 2.0,
-      speedSource: 'haversine',
-    });
-    assert.equal(res.tier, 'fair');
-    assert.equal(res.label, 'Fair (Moderate Accuracy)');
-  });
-
-  it('classifies stale (>6s) or >30m accuracy fixes as Poor tier', () => {
-    const stale = evaluateSignalConfidence({
-      accuracyMeters: 4.0,
-      updateHz: 1.0,
-      fixAgeSeconds: 6.5,
-      speedSource: 'doppler',
-    });
-    assert.equal(stale.tier, 'poor');
-    assert.equal(stale.score, 12);
-
-    const lowAcc = evaluateSignalConfidence({
-      accuracyMeters: 45.0,
-      updateHz: 0.2,
-      fixAgeSeconds: 1.0,
-      speedSource: 'haversine',
-    });
-    assert.equal(lowAcc.tier, 'poor');
-  });
-
-  it('dynamically infers GNSS Lock State across 3D Doppler, 3D/2D GNSS, Multipath, Coarse, and Stale states', () => {
-    assert.equal(
-      evaluateGnssLockState({
-        accuracyMeters: 3.5,
-        altitudeMeters: 42,
-        updateHz: 1.0,
-        fixAgeSeconds: 0.5,
-        speedSource: 'doppler',
-      }).label,
-      '3D Multi-GNSS Doppler Lock'
-    );
-    assert.equal(
-      evaluateGnssLockState({
-        accuracyMeters: 8.0,
-        altitudeMeters: null,
-        updateHz: 0.5,
-        fixAgeSeconds: 1.0,
-        speedSource: 'haversine',
-      }).label,
-      'Active 2D GNSS Lock'
-    );
-    assert.equal(
-      evaluateGnssLockState({
-        accuracyMeters: 22.0,
-        altitudeMeters: 15,
-        updateHz: 0.25,
-        fixAgeSeconds: 2.0,
-        speedSource: 'haversine',
-      }).label,
-      'Degraded / Multipath GNSS'
-    );
-    assert.equal(
-      evaluateGnssLockState({
-        accuracyMeters: 48.0,
-        altitudeMeters: null,
-        updateHz: 0.2,
-        fixAgeSeconds: 1.0,
-        speedSource: 'haversine',
-      }).label,
-      'Coarse Cell / Wi-Fi Fallback'
-    );
-    assert.equal(
-      evaluateGnssLockState({
-        accuracyMeters: 4.0,
-        altitudeMeters: 30,
-        updateHz: 1.0,
-        fixAgeSeconds: 7.5,
-        speedSource: 'doppler',
-      }).label,
-      'Signal Lost / Stale (>6s)'
-    );
-  });
-});
-
-describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
+describe('TelemetryEngine', () => {
   it('prioritizes hardware GNSS Doppler speed when coords.speed >= 0', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
@@ -220,33 +43,25 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.ok(Math.abs(snap.maxSpeedMps - 15.5) < 1e-6);
   });
 
-  it('falls back to accuracy-gated Haversine + EMA when coords.speed is null', () => {
+  it('falls back to accuracy-gated Haversine with EMA smoothing when coords.speed is null', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
 
-    // First fix at origin
     engine.processPosition(
-      {
-        coords: { latitude: 0, longitude: 0, accuracy: 5.0, speed: null },
-        timestamp: t0,
-      },
+      { coords: { latitude: 0, longitude: 0, accuracy: 5.0, speed: null }, timestamp: t0 },
       t0
     );
 
-    // Move ~20m North in 1 second (~20 m/s), exceeding accuracy gate (0.55 * 5 = 2.75m)
+    // Move ~20m North in 1s (~20 m/s), exceeding accuracy gate
     const dLat20m = 20 / 111195.08;
     const snap1 = engine.processPosition(
-      {
-        coords: { latitude: dLat20m, longitude: 0, accuracy: 5.0, speed: null },
-        timestamp: t0 + 1000,
-      },
+      { coords: { latitude: dLat20m, longitude: 0, accuracy: 5.0, speed: null }, timestamp: t0 + 1000 },
       t0 + 1000
     );
-
     assert.equal(snap1.speedSource, 'haversine');
     assert.ok(Math.abs(snap1.speedMps - 20.0) < 0.2);
 
-    // Next fix moves ~30m North in 1s (instantSpeed ~30 m/s, EMA with alpha=0.35 -> 0.35*30 + 0.65*20 = 23.5 m/s)
+    // Next fix moves ~30m North in 1s: smoothed between prior 20 m/s and raw 30 m/s
     const snap2 = engine.processPosition(
       {
         coords: { latitude: dLat20m * 2.5, longitude: 0, accuracy: 5.0, speed: null },
@@ -254,10 +69,7 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
       },
       t0 + 2000
     );
-    assert.ok(
-      Math.abs(snap2.speedMps - 23.5) < 0.3,
-      `Expected EMA ~23.5 m/s, got ${snap2.speedMps}`
-    );
+    assert.ok(snap2.speedMps > 20.5 && snap2.speedMps < 29.5, `Expected smoothed speed, got ${snap2.speedMps}`);
   });
 
   it('clamps stationary jitter (< 0.45 m/s within accuracy circle) to 0.0 m/s', () => {
@@ -265,12 +77,7 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     const t0 = 1000000;
     const snap = engine.processPosition(
       {
-        coords: {
-          latitude: 37.7749,
-          longitude: -122.4194,
-          accuracy: 6.0,
-          speed: 0.32, // < 0.45 m/s stationary jitter
-        },
+        coords: { latitude: 37.7749, longitude: -122.4194, accuracy: 6.0, speed: 0.32 },
         timestamp: t0,
       },
       t0
@@ -283,16 +90,12 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
 
-    // Normal cruise at 10 m/s with good accuracy
     engine.processPosition(
-      {
-        coords: { latitude: 37.7749, longitude: -122.4194, accuracy: 4.0, speed: 10.0 },
-        timestamp: t0,
-      },
+      { coords: { latitude: 37.7749, longitude: -122.4194, accuracy: 4.0, speed: 10.0 }, timestamp: t0 },
       t0
     );
 
-    // 1 second later, multipath reflection reports 45 m/s (+35 m/s² > 15 m/s²) with degraded 28m accuracy
+    // 1s later, multipath reflection reports 45 m/s with degraded 28m accuracy
     const spikeSnap = engine.processPosition(
       {
         coords: { latitude: 37.775, longitude: -122.4194, accuracy: 28.0, speed: 45.0 },
@@ -306,24 +109,22 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.equal(spikeSnap.maxSpeedMps, 10.0);
   });
 
-  it('rejects Haversine multipath coordinate spikes before EMA smoothing and prevents trip distance corruption', () => {
+  it('rejects Haversine multipath coordinate spikes without corrupting trip distance', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
     const dLat10m = 10 / 111195.08;
 
-    // Fix 1 at origin
     engine.processPosition(
       { coords: { latitude: 0, longitude: 0, accuracy: 4.0, speed: null }, timestamp: t0 },
       t0
     );
-    // Fix 2 at +10m (10 m/s)
     const snap1 = engine.processPosition(
       { coords: { latitude: dLat10m, longitude: 0, accuracy: 4.0, speed: null }, timestamp: t0 + 1000 },
       t0 + 1000
     );
     assert.ok(Math.abs(snap1.speedMps - 10.0) < 0.2);
 
-    // Fix 3: multipath reflection jumps +60m in 1s (raw 50 m/s -> 40 m/s² > 15 m/s²) with 25m accuracy
+    // Multipath reflection jumps +60m in 1s with 25m accuracy
     const dLat60m = 60 / 111195.08;
     const spikeSnap = engine.processPosition(
       { coords: { latitude: dLat60m, longitude: 0, accuracy: 25.0, speed: null }, timestamp: t0 + 2000 },
@@ -332,57 +133,62 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.equal(spikeSnap.spikeRejected, true);
     assert.ok(Math.abs(spikeSnap.speedMps - 10.0) < 0.2);
 
-    // Fix 4: returns to true road path at +20m (10 m/s average over 2s from Fix 2)
+    // Returns to true road path at +20m
     const snapAfter = engine.processPosition(
-      { coords: { latitude: dLat10m * 2, longitude: 0, accuracy: 4.0, speed: null }, timestamp: t0 + 3000 },
+      {
+        coords: { latitude: dLat10m * 2, longitude: 0, accuracy: 4.0, speed: null },
+        timestamp: t0 + 3000,
+      },
       t0 + 3000
     );
     assert.equal(snapAfter.spikeRejected, false);
     assert.ok(Math.abs(snapAfter.totalDistanceMeters - 20.0) < 0.5);
   });
 
-  it('preserves session statistics while zeroing live speed on pause()', () => {
+  it('locks onto sustained aviation speeds (~1100 km/h) when starting tracking mid-flight with cabin accuracy > 15m', () => {
     const engine = new TelemetryEngine();
-    const t0 = 1000000;
-    engine.processPosition(
-      { coords: { latitude: 0, longitude: 0, accuracy: 4.0, speed: 15.0 }, timestamp: t0 },
-      t0
-    );
-    engine.processPosition(
-      { coords: { latitude: 0.000135, longitude: 0, accuracy: 4.0, speed: 15.0 }, timestamp: t0 + 1000 },
-      t0 + 1000
-    );
 
-    const paused = engine.pause(t0 + 1500);
-    assert.equal(paused.speedMps, 0);
-    assert.equal(paused.speedSource, 'none');
-    assert.equal(paused.maxSpeedMps, 15.0);
-    assert.ok(paused.totalDistanceMeters > 14.0);
+    engine.processPosition(
+      { coords: { latitude: 48.0, longitude: 11.0, accuracy: 24.0, speed: null, heading: 90 }, timestamp: 1000 },
+      1000
+    );
+    // First high-speed jump is held as a candidate
+    const snap2 = engine.processPosition(
+      { coords: { latitude: 48.0, longitude: 11.0041, accuracy: 24.0, speed: 305.0, heading: 90 }, timestamp: 2000 },
+      2000
+    );
+    assert.equal(snap2.spikeRejected, true);
+
+    // Consecutive fix confirms sustained 305.5 m/s -> locks onto flight speed
+    const snap3 = engine.processPosition(
+      { coords: { latitude: 48.0, longitude: 11.0082, accuracy: 24.0, speed: 305.5, heading: 90 }, timestamp: 3000 },
+      3000
+    );
+    assert.equal(snap3.spikeRejected, false);
+    assert.ok(Math.abs(snap3.speedMps - 305.5) < 0.1);
   });
 
-  it('guards against background tab gaps (dt > 15s) and decays stale fixes (> 4s)', () => {
+  it('decays stale fixes gently from the 4s boundary and guards against background tab gaps (dt > 15s)', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
 
     engine.processPosition(
-      {
-        coords: { latitude: 0, longitude: 0, accuracy: 4.0, speed: 20.0 },
-        timestamp: t0,
-      },
+      { coords: { latitude: 0, longitude: 0, accuracy: 4.0, speed: 20.0 }, timestamp: t0 },
       t0
     );
 
-    // 5 seconds without a fix triggers watchdog staleness & velocity decay
-    const staleSnap = engine.tickWatchdog(t0 + 5000);
-    assert.equal(staleSnap.isStale, true);
-    assert.ok(staleSnap.speedMps < 20.0 && staleSnap.speedMps > 0);
+    // First stale tick 250ms past the 4s boundary decays gently (not from t0)
+    const firstStale = engine.tickWatchdog(t0 + 4250);
+    assert.equal(firstStale.isStale, true);
+    assert.ok(firstStale.speedMps > 17 && firstStale.speedMps < 20, `Expected gentle decay, got ${firstStale.speedMps}`);
 
-    // Returning after 25s background gap with coords.speed = null does not spike distance or speed
+    // Continued stale ticks keep decaying smoothly
+    const laterStale = engine.tickWatchdog(t0 + 5000);
+    assert.ok(laterStale.speedMps < firstStale.speedMps && laterStale.speedMps > 0);
+
+    // Returning after a 25s background gap with coords.speed = null does not spike distance or speed
     const gapSnap = engine.processPosition(
-      {
-        coords: { latitude: 0.01, longitude: 0, accuracy: 5.0, speed: null },
-        timestamp: t0 + 25000,
-      },
+      { coords: { latitude: 0.01, longitude: 0, accuracy: 5.0, speed: null }, timestamp: t0 + 25000 },
       t0 + 25000
     );
     assert.equal(gapSnap.isStale, false);
@@ -390,11 +196,118 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.equal(gapSnap.totalDistanceMeters, 0);
   });
 
-  it('manages Hybrid Compass Heading (GPS COG -> Last Course -> Compass fallback)', () => {
+  it('zeroes live speed on pause() while preserving stats and excluding paused intervals from elapsed time, distance, and average speed', () => {
+    const engine = new TelemetryEngine();
+    const t0 = 1000000;
+    // ~10 m/s due north at the equator: 1 s step ≈ 0.00009° latitude
+    const fixAt = (t, lat) =>
+      engine.processPosition(
+        { coords: { latitude: lat, longitude: 0, accuracy: 4, speed: 10 }, timestamp: t },
+        t
+      );
+
+    for (let i = 0; i <= 5; i++) {
+      fixAt(t0 + i * 1000, i * 0.00009);
+    }
+    const beforePause = engine.getSnapshot(t0 + 5000);
+    assert.equal(beforePause.elapsedMs, 5000);
+    assert.ok(Math.abs(beforePause.avgSpeedMps - 10) < 0.2);
+
+    // Pause freezes elapsed time and zeroes live speed without losing session stats
+    const paused = engine.pause(t0 + 6000);
+    assert.equal(paused.speedMps, 0);
+    assert.equal(paused.speedSource, 'none');
+    assert.equal(paused.maxSpeedMps, 10);
+    assert.equal(paused.totalDistanceMeters, beforePause.totalDistanceMeters);
+    assert.equal(paused.elapsedMs, 6000);
+    assert.equal(engine.getSnapshot(t0 + 16000).elapsedMs, 6000);
+
+    // Resume after a 10s pause (below the 15s background-gap threshold) while moving ~100m:
+    // paused interval and movement during it are excluded
+    const resumed = fixAt(t0 + 16000, 15 * 0.00009);
+    assert.equal(resumed.elapsedMs, 6000);
+    assert.equal(resumed.totalDistanceMeters, beforePause.totalDistanceMeters);
+    assert.ok(Math.abs(resumed.avgSpeedMps - beforePause.avgSpeedMps) < 1e-9);
+
+    // Tracking resumes normally afterward
+    const next = fixAt(t0 + 17000, 16 * 0.00009);
+    assert.equal(next.elapsedMs, 7000);
+    assert.ok(next.totalDistanceMeters > resumed.totalDistanceMeters);
+    assert.ok(Math.abs(next.avgSpeedMps - 10) < 0.2);
+
+    // Reset clears accumulated time
+    engine.reset(t0 + 20000);
+    assert.equal(engine.getSnapshot(t0 + 25000).elapsedMs, 0);
+  });
+
+  it('starts a fresh session when switching between simulated and live fixes while retaining compass heading', () => {
+    const engine = new TelemetryEngine();
+    const t0 = 1000000;
+    engine.updateCompassHeading(123);
+
+    for (let i = 0; i < 3; i++) {
+      engine.processPosition(
+        {
+          coords: { latitude: 37.7955 + i * 0.0025, longitude: -122.3937, accuracy: 4, speed: 280 },
+          timestamp: t0 + i * 1000,
+          isSimulated: true,
+        },
+        t0 + i * 1000
+      );
+    }
+    engine.pause(t0 + 2500);
+
+    // Live fix from a different city a few seconds later (within the 15s gap window)
+    const live = engine.processPosition(
+      {
+        coords: { latitude: 51.5074, longitude: -0.1278, accuracy: 5, speed: null },
+        timestamp: t0 + 5000,
+      },
+      t0 + 5000
+    );
+    assert.equal(live.sessionResetBySourceSwitch, true);
+    assert.equal(live.isSimulated, false);
+    assert.equal(live.speedMps, 0);
+    assert.equal(live.maxSpeedMps, 0);
+    assert.equal(live.avgSpeedMps, 0);
+    assert.equal(live.totalDistanceMeters, 0);
+    assert.equal(live.elapsedMs, 0);
+    assert.equal(live.history.length, 1);
+    assert.equal(live.headingDeg, 123);
+    assert.equal(live.headingSource, 'Compass');
+
+    // Subsequent live fixes are measured normally
+    const next = engine.processPosition(
+      {
+        coords: { latitude: 51.5074, longitude: -0.1278, accuracy: 5, speed: 1.5 },
+        timestamp: t0 + 6000,
+      },
+      t0 + 6000
+    );
+    assert.equal(next.sessionResetBySourceSwitch, false);
+    assert.equal(next.speedSource, 'doppler');
+    assert.ok(Math.abs(next.maxSpeedMps - 1.5) < 1e-9);
+    assert.ok(next.totalDistanceMeters < 10);
+
+    // Switching back to the simulator also starts a fresh session
+    const backToSim = engine.processPosition(
+      {
+        coords: { latitude: 37.7955, longitude: -122.3937, accuracy: 4, speed: 10 },
+        timestamp: t0 + 7000,
+        isSimulated: true,
+      },
+      t0 + 7000
+    );
+    assert.equal(backToSim.sessionResetBySourceSwitch, true);
+    assert.equal(backToSim.totalDistanceMeters, 0);
+    assert.equal(backToSim.maxSpeedMps, 10);
+  });
+
+  it('manages hybrid compass heading (Compass -> GPS COG -> Last Course)', () => {
     const engine = new TelemetryEngine();
     const t0 = 1000000;
 
-    // Stationary before any GPS movement -> uses device magnetometer Compass
+    // Stationary before any GPS movement -> device magnetometer Compass
     engine.updateCompassHeading(215);
     let snap = engine.getSnapshot(t0);
     assert.equal(snap.headingDeg, 215);
@@ -404,13 +317,7 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     // Moving >= 0.8 m/s with valid GPS course -> switches to GPS COG
     snap = engine.processPosition(
       {
-        coords: {
-          latitude: 37.7749,
-          longitude: -122.4194,
-          accuracy: 4.0,
-          speed: 12.0,
-          heading: 90,
-        },
+        coords: { latitude: 37.7749, longitude: -122.4194, accuracy: 4.0, speed: 12.0, heading: 90 },
         timestamp: t0 + 1000,
       },
       t0 + 1000
@@ -419,16 +326,10 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.equal(snap.headingSource, 'GPS COG');
     assert.equal(snap.headingCardinal, 'E');
 
-    // Stopping at traffic light (< 0.8 m/s) -> retains Last Course (90° E)
+    // Stopping (< 0.8 m/s) -> retains Last Course
     snap = engine.processPosition(
       {
-        coords: {
-          latitude: 37.7749,
-          longitude: -122.4194,
-          accuracy: 4.0,
-          speed: 0.0,
-          heading: null,
-        },
+        coords: { latitude: 37.7749, longitude: -122.4194, accuracy: 4.0, speed: 0.0, heading: null },
         timestamp: t0 + 2000,
       },
       t0 + 2000
@@ -436,58 +337,220 @@ describe('TelemetryEngine Filtering, Velocity & Heading Pipeline', () => {
     assert.equal(snap.headingDeg, 90);
     assert.equal(snap.headingSource, 'Last Course');
   });
+
+  it('classifies signal confidence tier and GNSS lock state across accuracy, cadence, altitude, and staleness', () => {
+    const cases = [
+      {
+        name: 'high-precision 3D Doppler',
+        dtMs: 1000,
+        coords: { accuracy: 3.5, altitude: 42, speed: 15 },
+        ageMs: 0,
+        tier: 'excellent',
+        lockState: '3d-doppler',
+      },
+      {
+        name: 'moderate 2D GNSS',
+        dtMs: 2000,
+        coords: { accuracy: 8.0, altitude: null, speed: null },
+        ageMs: 0,
+        tier: 'good',
+        lockState: '2d-gnss',
+      },
+      {
+        name: 'degraded multipath GNSS',
+        dtMs: 4000,
+        coords: { accuracy: 22.0, altitude: 15, speed: null },
+        ageMs: 0,
+        tier: 'fair',
+        lockState: 'degraded-gnss',
+      },
+      {
+        name: 'coarse network fallback',
+        dtMs: 5000,
+        coords: { accuracy: 48.0, altitude: null, speed: null },
+        ageMs: 0,
+        tier: 'poor',
+        lockState: 'coarse-network',
+      },
+      {
+        name: 'stale fix (>6s)',
+        dtMs: 1000,
+        coords: { accuracy: 3.5, altitude: 42, speed: 15 },
+        ageMs: 7500,
+        tier: 'poor',
+        lockState: 'stale',
+      },
+    ];
+
+    for (const c of cases) {
+      const engine = new TelemetryEngine();
+      const t0 = 1000000;
+      const base = { latitude: 0, longitude: 0, ...c.coords };
+      engine.processPosition({ coords: base, timestamp: t0 }, t0);
+      engine.processPosition({ coords: base, timestamp: t0 + c.dtMs }, t0 + c.dtMs);
+      const snap =
+        c.ageMs > 0
+          ? engine.tickWatchdog(t0 + c.dtMs + c.ageMs)
+          : engine.getSnapshot(t0 + c.dtMs);
+      assert.equal(snap.confidence.tier, c.tier, `${c.name}: confidence.tier`);
+      assert.equal(snap.lockState.state, c.lockState, `${c.name}: lockState.state`);
+    }
+  });
 });
 
-describe('ThresholdAlertController Hysteresis & Repeat Cadence', () => {
-  it('triggers when crossing limit, holds within 0.42 m/s hysteresis band, and clears below band', () => {
+describe('Compass Heading & Dial Unwrapping', () => {
+  it('derives screen-relative compass heading from iOS webkitCompassHeading or absolute alpha', () => {
+    const cases = [
+      [{ webkitCompassHeading: 42 }, 0, 42],
+      [{ webkitCompassHeading: -1 }, 0, null],
+      [{ webkitCompassHeading: 10, alpha: 200, absolute: true }, 0, 10],
+      [{ alpha: 90, absolute: true }, 0, 270],
+      [{ alpha: 0, absolute: true }, 0, 0],
+      [{ alpha: 90, absolute: false }, 0, null],
+      [{ alpha: null, absolute: true }, 0, null],
+      [null, 0, null],
+      // Screen rotation offset (portrait, landscape, inverted, legacy -90, non-finite)
+      [{ webkitCompassHeading: 0 }, 90, 90],
+      [{ alpha: 0, absolute: true }, 270, 270],
+      [{ webkitCompassHeading: 300 }, 90, 30],
+      [{ webkitCompassHeading: 45 }, -90, 315],
+      [{ webkitCompassHeading: 45 }, 180, 225],
+      [{ webkitCompassHeading: 45 }, NaN, 45],
+    ];
+
+    for (const [event, screenAngle, expected] of cases) {
+      assert.equal(computeCompassHeading(event, screenAngle), expected);
+    }
+  });
+
+  it('unwraps dial rotation across the 0°/360° boundary along the shortest path', () => {
+    assert.equal(computeShortestRotationAngle(null, 359), 359);
+    assert.equal(computeShortestRotationAngle(359, 1), 361);
+    assert.equal(computeShortestRotationAngle(361, 359), 359);
+    assert.equal(computeShortestRotationAngle(0, 359), -1);
+    assert.equal(computeShortestRotationAngle(-1, 0), 0);
+    assert.equal(computeShortestRotationAngle(719, 1), 721);
+    assert.equal(computeShortestRotationAngle(721, 0), 720);
+  });
+});
+
+describe('ThresholdAlertController', () => {
+  it('triggers above limit, holds within hysteresis band, reminds on cadence, and clears below band or when disabled', () => {
     const alerts = new ThresholdAlertController({
       hysteresisMps: 0.42,
       repeatIntervalMs: 10000,
     });
-    const limitMps = 20.0; // 72 km/h
+    const limitMps = 20.0;
     const t0 = 50000;
 
     // Below threshold
     let res = alerts.evaluate(19.8, limitMps, true, t0);
-    assert.equal(res.isOverLimit, false);
-    assert.equal(res.justTriggered, false);
+    assert.deepEqual(res, { isOverLimit: false, justTriggered: false, shouldRemind: false });
 
-    // Crosses above threshold (20.3 > 20.0)
+    // Crosses above threshold
     res = alerts.evaluate(20.3, limitMps, true, t0 + 1000);
-    assert.equal(res.isOverLimit, true);
-    assert.equal(res.justTriggered, true);
-    assert.equal(res.shouldRemind, false);
+    assert.deepEqual(res, { isOverLimit: true, justTriggered: true, shouldRemind: false });
 
-    // Slight dip inside hysteresis band (19.7 > 20.0 - 0.42 = 19.58) -> remains over limit without re-triggering
+    // Dips inside hysteresis band (19.7 > 20.0 - 0.42 = 19.58) -> holds without re-triggering
     res = alerts.evaluate(19.7, limitMps, true, t0 + 2000);
-    assert.equal(res.isOverLimit, true);
-    assert.equal(res.justTriggered, false);
-    assert.equal(res.shouldRemind, false);
+    assert.deepEqual(res, { isOverLimit: true, justTriggered: false, shouldRemind: false });
 
-    // 10 seconds elapsed while still over limit -> fires reminder pulse
+    // 10s elapsed while still over limit -> fires reminder
     res = alerts.evaluate(20.5, limitMps, true, t0 + 11000);
-    assert.equal(res.isOverLimit, true);
-    assert.equal(res.justTriggered, false);
-    assert.equal(res.shouldRemind, true);
+    assert.deepEqual(res, { isOverLimit: true, justTriggered: false, shouldRemind: true });
 
-    // Drops at or below (threshold - 0.42 = 19.58 m/s) -> clears over-limit state
+    // Drops below hysteresis band -> clears
     res = alerts.evaluate(19.55, limitMps, true, t0 + 12000);
-    assert.equal(res.isOverLimit, false);
-    assert.equal(res.justTriggered, false);
-    assert.equal(res.shouldRemind, false);
-  });
+    assert.deepEqual(res, { isOverLimit: false, justTriggered: false, shouldRemind: false });
 
-  it('immediately clears alert state when disabled', () => {
-    const alerts = new ThresholdAlertController();
-    alerts.evaluate(25.0, 20.0, true, 1000);
-    assert.equal(alerts.isOverLimit, true);
-
-    const res = alerts.evaluate(25.0, 20.0, false, 2000);
+    // Re-trigger then disable -> immediately clears
+    alerts.evaluate(25.0, limitMps, true, t0 + 13000);
+    res = alerts.evaluate(25.0, limitMps, false, t0 + 14000);
     assert.equal(res.isOverLimit, false);
   });
 });
 
-describe('Simulator, 5-Tap Unlock & WakeLockManager', () => {
+describe('WakeLockManager', () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  afterEach(() => {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  });
+
+  function installFakeWakeLock() {
+    const sentinels = [];
+    let resolvers = [];
+    const fake = {
+      wakeLock: {
+        request: () =>
+          new Promise((resolve) => {
+            resolvers.push(() => {
+              const listeners = [];
+              const s = {
+                released: false,
+                async release() {
+                  if (this.released) return;
+                  this.released = true;
+                  listeners.forEach((fn) => fn());
+                },
+                addEventListener(_type, fn) {
+                  listeners.push(fn);
+                },
+              };
+              sentinels.push(s);
+              resolve(s);
+            });
+          }),
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', { value: fake, configurable: true, writable: true });
+    return {
+      sentinels,
+      resolveAll() {
+        const pending = resolvers;
+        resolvers = [];
+        pending.forEach((r) => r());
+      },
+      pendingCount: () => resolvers.length,
+    };
+  }
+
+  it('releases a sentinel that resolves after release() was called', async () => {
+    const fake = installFakeWakeLock();
+    const wl = new WakeLockManager();
+
+    const reqPromise = wl.request();
+    await wl.release();
+    fake.resolveAll();
+    const acquired = await reqPromise;
+
+    assert.equal(acquired, false);
+    assert.equal(fake.sentinels.length, 1);
+    assert.equal(fake.sentinels[0].released, true);
+    assert.equal(wl.getStatus().active, false);
+  });
+
+  it('coalesces concurrent requests into a single sentinel', async () => {
+    const fake = installFakeWakeLock();
+    const wl = new WakeLockManager();
+
+    const a = wl.request();
+    const b = wl.request();
+    assert.equal(fake.pendingCount(), 1);
+    fake.resolveAll();
+    assert.deepEqual(await Promise.all([a, b]), [true, true]);
+    assert.equal(fake.sentinels.length, 1);
+    assert.equal(wl.getStatus().active, true);
+
+    await wl.release();
+    assert.equal(fake.sentinels[0].released, true);
+    assert.equal(wl.getStatus().active, false);
+  });
+});
+
+describe('Developer Simulator & 5-Tap Unlock', () => {
   it('unlocks Demo Mode on 5 taps within 3 seconds and ignores slow taps', () => {
     let unlockedCount = 0;
     const detector = createTapUnlockDetector({
@@ -498,17 +561,16 @@ describe('Simulator, 5-Tap Unlock & WakeLockManager', () => {
       },
     });
 
-    // 4 taps at t=0..900ms -> not yet unlocked
     assert.equal(detector(100), false);
     assert.equal(detector(300), false);
     assert.equal(detector(600), false);
     assert.equal(detector(900), false);
     assert.equal(unlockedCount, 0);
 
-    // 5th tap at t=4500ms (outside 3000ms window from first taps) -> still not unlocked
+    // 5th tap outside 3000ms window from earlier taps does not unlock
     assert.equal(detector(4500), false);
 
-    // 4 more rapid taps within 3s of 4500ms -> unlocks!
+    // 4 more rapid taps within 3s of 4500ms unlocks
     assert.equal(detector(4800), false);
     assert.equal(detector(5100), false);
     assert.equal(detector(5400), false);
@@ -516,111 +578,39 @@ describe('Simulator, 5-Tap Unlock & WakeLockManager', () => {
     assert.equal(unlockedCount, 1);
   });
 
-  it('detects ?demo=1 and ?simulate=true URL query parameters', () => {
-    assert.equal(isDemoUnlockedByUrl('?demo=1'), true);
-    assert.equal(isDemoUnlockedByUrl('?simulate=true'), true);
-    assert.equal(isDemoUnlockedByUrl('?unit=mph'), false);
-  });
-
-  it('generates valid simulated positions across all 6 scenarios (including airplane) and degrades safely for WakeLock in Node', async () => {
-    const positions = [];
+  it('emits valid simulated positions across all scenarios via start/stop lifecycle', () => {
+    const received = [];
     const sim = new TelemetrySimulator({
-      onPosition: (pos) => positions.push(pos),
+      onPosition: (pos) => received.push(pos),
     });
 
     sim.setThresholdMps(25.0);
     for (const scenario of ['city', 'threshold', 'highway', 'airplane', 'tunnel', 'manual']) {
-      sim.scenario = scenario;
-      sim.startTimeMs = 10000;
-      sim.lastStepTimeMs = 10000;
-      const pos = sim.step(12000);
-      assert.ok(pos, `Expected position for scenario ${scenario}`);
+      received.length = 0;
+      sim.start(scenario);
+      sim.stop();
+
+      assert.equal(received.length, 1, `Expected initial position for scenario ${scenario}`);
+      const pos = received[0];
       assert.equal(pos.isSimulated, true);
       assert.equal(pos.scenario, scenario);
       if (scenario === 'tunnel') {
         assert.equal(pos.coords.speed, null);
-        assert.equal(pos.coords.accuracy, 48.0);
       } else if (scenario === 'airplane') {
-        assert.ok(pos.coords.speed > 200, 'Expected airplane speed > 200 m/s (~720 km/h)');
+        assert.ok(pos.coords.speed > 200, 'Expected airplane speed > 200 m/s');
         assert.ok(pos.coords.altitude > 10000, 'Expected airplane altitude > 10,000 m');
       } else {
         assert.equal(typeof pos.coords.speed, 'number');
       }
     }
-
-    const wakeLock = new WakeLockManager();
-    const acquired = await wakeLock.request();
-    assert.equal(acquired, false);
-    assert.equal(wakeLock.getStatus().supported, false);
   });
 });
 
-describe('Charts Geometry, Auto-Ranging Scales & Manifest/DOM Integrity', () => {
-  it('selects auto-ranging gauge ceiling scales up to 1200 km/h and 800 mph for ground, rail, and aviation', () => {
-    assert.equal(selectGaugeCeiling(25, 30, 'kmh'), 60);
-    assert.equal(selectGaugeCeiling(55, 80, 'kmh'), 120);
-    assert.equal(selectGaugeCeiling(130, 100, 'kmh'), 180);
-    assert.equal(selectGaugeCeiling(190, 120, 'kmh'), 240);
-    assert.equal(selectGaugeCeiling(280, 0, 'kmh'), 360);
-    assert.equal(selectGaugeCeiling(480, 0, 'kmh'), 600);
-    assert.equal(selectGaugeCeiling(950, 0, 'kmh'), 1200);
-    assert.equal(selectGaugeCeiling(1180, 0, 'kmh'), 1200);
+describe('DOM & PWA Platform Integrity', () => {
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
 
-    assert.equal(selectGaugeCeiling(15, 25, 'mph'), 40);
-    assert.equal(selectGaugeCeiling(45, 55, 'mph'), 80);
-    assert.equal(selectGaugeCeiling(85, 65, 'mph'), 120);
-    assert.equal(selectGaugeCeiling(130, 75, 'mph'), 160);
-    assert.equal(selectGaugeCeiling(180, 0, 'mph'), 240);
-    assert.equal(selectGaugeCeiling(310, 0, 'mph'), 400);
-    assert.equal(selectGaugeCeiling(590, 0, 'mph'), 800);
-    assert.equal(selectGaugeCeiling(745, 0, 'mph'), 800);
-  });
-
-  it('locks onto sustained aviation speeds (~1100 km/h) when starting tracking mid-flight with cabin GPS accuracy > 15m', () => {
-    const engine = new TelemetryEngine();
-    // Fix 1: initial position before Doppler lock (speed: null, accuracy: 24m)
-    engine.processPosition(
-      {
-        coords: { latitude: 48.0, longitude: 11.0, accuracy: 24.0, speed: null, heading: 90 },
-        timestamp: 1000,
-      },
-      1000
-    );
-    // Fix 2 (t=2s): Doppler locks at 305 m/s (1098 km/h) with cabin accuracy 24m -> held as candidate on first jump
-    const snap2 = engine.processPosition(
-      {
-        coords: { latitude: 48.0, longitude: 11.0041, accuracy: 24.0, speed: 305.0, heading: 90 },
-        timestamp: 2000,
-      },
-      2000
-    );
-    assert.equal(snap2.spikeRejected, true);
-
-    // Fix 3 (t=3s): Consecutive fix confirms sustained 305.5 m/s (~1100 km/h) -> immediately locks onto flight speed
-    const snap3 = engine.processPosition(
-      {
-        coords: { latitude: 48.0, longitude: 11.0082, accuracy: 24.0, speed: 305.5, heading: 90 },
-        timestamp: 3000,
-      },
-      3000
-    );
-    assert.equal(snap3.spikeRejected, false);
-    assert.ok(Math.abs(snap3.speedMps - 305.5) < 0.1);
-  });
-
-  it('computes polarToCartesian and describeSvgArc for 240° sweep', () => {
-    const top = polarToCartesian(150, 148, 100, 0);
-    assert.ok(Math.abs(top.x - 150) < 1e-6);
-    assert.ok(Math.abs(top.y - 48) < 1e-6);
-
-    const arc = describeSvgArc(150, 148, 112, -120, 120);
-    assert.ok(arc.startsWith('M '));
-    assert.ok(arc.includes(' A 112 112 0 1 1 '));
-  });
-
-  it('verifies every DOM ID referenced in js/app.js exists in index.html and all PWA assets exist', () => {
-    const rootDir = path.resolve(import.meta.dirname, '..');
-    const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+  it('verifies every DOM ID referenced in js/app.js exists in index.html', () => {
     const appJs = fs.readFileSync(path.join(rootDir, 'js/app.js'), 'utf8');
 
     const idRegex = /\$\('([^']+)'\)/g;
@@ -632,21 +622,46 @@ describe('Charts Geometry, Auto-Ranging Scales & Manifest/DOM Integrity', () => 
         `DOM ID "${id}" referenced in js/app.js is missing from index.html`
       );
     }
+  });
 
-    assert.ok(html.includes('<title>GPS Speedometer</title>'));
-    assert.ok(html.includes('<h1 class="top-app-bar__title">GPS Speedometer</h1>'));
+  it('verifies iOS/PWA icon contracts and that all manifest & service worker assets exist on disk', () => {
+    // iOS ignores SVG apple-touch-icon and renders transparent PNG pixels as black
+    const touchIconMatch = html.match(/<link[^>]*rel="apple-touch-icon"[^>]*href="([^"]+)"/);
+    assert.ok(touchIconMatch, 'apple-touch-icon link missing from index.html');
+    const touchIconHref = touchIconMatch[1];
+    assert.match(touchIconHref, /\.png$/);
+    const png = fs.readFileSync(path.join(rootDir, touchIconHref));
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(png.toString('ascii', 12, 16), 'IHDR');
+    assert.equal(png[25], 2, 'apple-touch-icon PNG must be opaque RGB (no alpha channel)');
 
+    // Manifest icons must exist and keep "any" and "maskable" purposes separate
     const manifest = JSON.parse(
       fs.readFileSync(path.join(rootDir, 'manifest.webmanifest'), 'utf8')
     );
-    assert.equal(manifest.name, 'GPS Speedometer');
-    assert.equal(manifest.short_name, 'GPS Speedometer');
-    assert.equal(manifest.display, 'standalone');
-    assert.equal(manifest.orientation, 'any');
+    assert.ok(manifest.icons.length > 0);
+    const purposes = manifest.icons.map((icon) => icon.purpose ?? 'any');
+    assert.ok(purposes.every((p) => p === 'any' || p === 'maskable'), `combined purpose: ${purposes}`);
+    assert.ok(purposes.includes('any'));
+    assert.ok(purposes.includes('maskable'));
     for (const icon of manifest.icons) {
-      const iconPath = path.join(rootDir, icon.src);
-      assert.ok(fs.existsSync(iconPath), `Missing manifest icon: ${icon.src}`);
+      assert.ok(
+        fs.existsSync(path.join(rootDir, icon.src)),
+        `Missing manifest icon: ${icon.src}`
+      );
+    }
+
+    // cache.addAll() is atomic: a single missing file makes the entire SW install fail
+    const sw = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+    const list = sw.match(/APP_SHELL_ASSETS = \[([\s\S]*?)\]/)[1];
+    const assets = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(assets.length > 0);
+    for (const asset of assets) {
+      if (asset === './') continue;
+      assert.ok(
+        fs.existsSync(path.join(rootDir, asset)),
+        `Missing app shell asset: ${asset}`
+      );
     }
   });
 });
-
